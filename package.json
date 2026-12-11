@@ -1,0 +1,19 @@
+{
+  "name": "tiktok-tv-remote",
+  "version": "1.0.0",
+  "description": "TikTok TV optimized for Samsung TizenBrew remote navigation",
+  "main": "main.js",
+  "packageType": "mods",
+  "websiteURL": "https://www.tiktok.com",
+  "appName": "TikTok TV",
+  "keys": [
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Enter",
+    "MediaPlayPause",
+    "MediaPlay",
+    "MediaPause"
+  ]
+}

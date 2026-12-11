@@ -1,0 +1,317 @@
+(function () {
+    'use strict';
+
+    let isMenuOpen = false;
+    let isCommentsOpen = false;
+
+    // 1. Tiêm CSS tối ưu màn hình 16:9, ẩn bớt phần thừa nhưng giữ DOM của menu & bình luận để bật/tắt bằng remote
+    const style = document.createElement('style');
+    style.id = 'tizenbrew-tiktok-tv-style';
+    style.textContent = `
+        /* Ẩn header trên và các banner tải app che màn hình */
+        div[id="app-header"],
+        header,
+        div[data-e2e="bottom-cta"],
+        div[class*="DivHeaderContainer"],
+        div[class*="DivBannerContainer"] {
+            display: none !important;
+        }
+
+        /* Tắt hiệu ứng mờ và đổ bóng để TV Samsung chạy mượt hơn */
+        * {
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+            box-shadow: none !important;
+            transition: none !important;
+        }
+
+        html, body, #app, main {
+            background-color: #000000 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            overflow: hidden !important;
+        }
+
+        /* Thanh menu trái (tài khoản/đăng nhập): mặc định ẩn, chỉ hiện khi bấm Mũi tên Trái */
+        body:not(.tv-menu-open) div[data-e2e="nav-side-bar"],
+        body:not(.tv-menu-open) div[class*="DivSideNavContainer"] {
+            display: none !important;
+        }
+        body.tv-menu-open div[data-e2e="nav-side-bar"],
+        body.tv-menu-open div[class*="DivSideNavContainer"] {
+            display: flex !important;
+            position: fixed !important;
+            left: 0 !important;
+            top: 0 !important;
+            height: 100vh !important;
+            z-index: 9999 !important;
+            background: #121212 !important;
+        }
+
+        /* Khung chứa video chính căn giữa màn hình */
+        div[data-e2e="recommend-list-item-container"],
+        div[class*="DivItemContainer"] {
+            height: 100vh !important;
+            max-height: 100vh !important;
+            margin: 0 auto !important;
+            padding: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+        }
+
+        video {
+            max-height: 98vh !important;
+            width: auto !important;
+            object-fit: contain !important;
+        }
+
+        /* Thông báo trạng thái nhỏ ở góc trên bên phải khi thao tác remote */
+        #tv-toast {
+            position: fixed;
+            top: 24px;
+            right: 28px;
+            background: rgba(20, 20, 20, 0.85);
+            color: #fff;
+            padding: 10px 18px;
+            border-radius: 8px;
+            font-family: sans-serif;
+            font-size: 20px;
+            z-index: 99999;
+            opacity: 0;
+            pointer-events: none;
+        }
+    `;
+    document.head.appendChild(style);
+
+    // Tạo thẻ thông báo nhanh trên màn hình TV
+    const toast = document.createElement('div');
+    toast.id = 'tv-toast';
+    document.body.appendChild(toast);
+    let toastTimer = null;
+
+    function showToast(text) {
+        toast.textContent = text;
+        toast.style.opacity = '1';
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toast.style.opacity = '0'; }, 1200);
+    }
+
+    // Tự động đóng các pop-up quảng cáo/cookie (không chặn modal đăng nhập khi người dùng tự mở menu)
+    setInterval(() => {
+        if (isMenuOpen) return;
+        const guestBtn = document.querySelector('[data-e2e="guest-continue"]');
+        if (guestBtn) guestBtn.click();
+    }, 1500);
+
+    // Các hàm tìm phần tử trên video đang phát
+    function getActiveContainer() {
+        const items = Array.from(document.querySelectorAll('div[data-e2e="recommend-list-item-container"], div[class*="DivItemContainer"]'));
+        return items.find(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.top >= -150 && rect.bottom <= window.innerHeight + 150;
+        }) || document;
+    }
+
+    function getActiveVideo() {
+        const container = getActiveContainer();
+        return container.querySelector('video') || document.querySelector('video');
+    }
+
+    // Chuyển video Lên / Xuống
+    let isScrolling = false;
+    function switchVideo(direction) {
+        if (isScrolling) return;
+        isScrolling = true;
+
+        const selector = direction === 'down' ? 'button[data-e2e="arrow-down"]' : 'button[data-e2e="arrow-up"]';
+        const navBtn = document.querySelector(selector);
+
+        if (navBtn && !navBtn.disabled) {
+            navBtn.click();
+        } else {
+            const wheelEvent = new WheelEvent('wheel', {
+                deltaY: direction === 'down' ? 120 : -120,
+                deltaMode: 0,
+                bubbles: true,
+                cancelable: true
+            });
+            window.dispatchEvent(wheelEvent);
+            document.body.dispatchEvent(wheelEvent);
+        }
+
+        setTimeout(() => { isScrolling = false; }, 450);
+    }
+
+    // Thả tim video đang xem
+    function likeCurrentVideo() {
+        const container = getActiveContainer();
+        const likeBtn = container.querySelector('span[data-e2e="like-icon"], button[data-e2e="like-button"], [data-e2e="browse-like-icon"]');
+        if (likeBtn) {
+            likeBtn.click();
+            showToast('❤️ Đã thả tim');
+        } else {
+            // Dự phòng: giả lập double-click trực tiếp lên khung video
+            const video = getActiveVideo();
+            if (video) {
+                video.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+                showToast('❤️ Đã thả tim');
+            }
+        }
+    }
+
+    // Mở / đóng khung bình luận
+    function toggleComments() {
+        const container = getActiveContainer();
+        const commentBtn = container.querySelector('span[data-e2e="comment-icon"], button[data-e2e="comment-button"], [data-e2e="browse-comment-icon"]');
+        const closeCommentBtn = document.querySelector('button[data-e2e="browse-close"], div[class*="DivCommentContainer"] button[aria-label="Close"]');
+
+        if (!isCommentsOpen) {
+            if (commentBtn) {
+                commentBtn.click();
+                isCommentsOpen = true;
+                showToast('💬 Mở bình luận');
+            }
+        } else {
+            if (closeCommentBtn) {
+                closeCommentBtn.click();
+            } else if (commentBtn) {
+                commentBtn.click();
+            }
+            isCommentsOpen = false;
+            showToast('Đóng bình luận');
+        }
+    }
+
+    // Mở / đóng menu tài khoản & đăng nhập bên trái
+    function toggleSideMenu() {
+        isMenuOpen = !isMenuOpen;
+        if (isMenuOpen) {
+            document.body.classList.add('tv-menu-open');
+            showToast('☰ Mở menu tài khoản');
+            const loginBtn = document.querySelector('button[data-e2e="nav-login-button"], button[data-e2e="top-login-button"]');
+            if (loginBtn) loginBtn.focus();
+        } else {
+            document.body.classList.remove('tv-menu-open');
+            showToast('Đóng menu');
+        }
+    }
+
+    // Xử lý nhấn 1 lần, nhấn 2 lần và nhấn giữ nút OK
+    let okHoldTimer = null;
+    let okClickTimer = null;
+    let okClickCount = 0;
+    let isOkHeld = false;
+    let isOkDown = false;
+
+    window.addEventListener('keydown', function (e) {
+        const keyCode = e.keyCode || e.which;
+
+        // Xử lý nút OK / Enter (13)
+        if (e.key === 'Enter' || keyCode === 13) {
+            // Nếu đang mở menu bên trái thì cho phép bấm Enter bình thường để chọn nút Đăng nhập
+            if (isMenuOpen) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            if (isOkDown) return; // Bỏ qua sự kiện lặp lại khi giữ phím
+            isOkDown = true;
+            isOkHeld = false;
+
+            // Đếm 0.8 giây để kích hoạt tải lại trang
+            okHoldTimer = setTimeout(() => {
+                isOkHeld = true;
+                okClickCount = 0;
+                clearTimeout(okClickTimer);
+                showToast('🔄 Đang tải lại trang...');
+                window.location.reload();
+            }, 800);
+            return;
+        }
+
+        // Phím Mũi tên Xuống (40) -> Video tiếp theo (hoặc cuộn bình luận nếu đang mở)
+        if (e.key === 'ArrowDown' || keyCode === 40) {
+            if (isMenuOpen) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (isCommentsOpen) {
+                const commentList = document.querySelector('div[class*="DivCommentListContainer"]');
+                if (commentList) commentList.scrollBy({ top: 250, behavior: 'smooth' });
+            } else {
+                switchVideo('down');
+            }
+        }
+        // Phím Mũi tên Lên (38) -> Video trước đó (hoặc cuộn bình luận lên)
+        else if (e.key === 'ArrowUp' || keyCode === 38) {
+            if (isMenuOpen) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (isCommentsOpen) {
+                const commentList = document.querySelector('div[class*="DivCommentListContainer"]');
+                if (commentList) commentList.scrollBy({ top: -250, behavior: 'smooth' });
+            } else {
+                switchVideo('up');
+            }
+        }
+        // Phím Mũi tên Phải (39) -> Mở / đóng bình luận
+        else if (e.key === 'ArrowRight' || keyCode === 39) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (isMenuOpen) {
+                toggleSideMenu(); // Đang mở menu trái thì bấm phải để đóng menu
+            } else {
+                toggleComments();
+            }
+        }
+        // Phím Mũi tên Trái (37) -> Mở / đóng menu đăng nhập & tài khoản
+        else if (e.key === 'ArrowLeft' || keyCode === 37) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (isCommentsOpen) {
+                toggleComments(); // Đang mở bình luận thì bấm trái để đóng bình luận trước
+            } else {
+                toggleSideMenu();
+            }
+        }
+    }, true);
+
+    window.addEventListener('keyup', function (e) {
+        const keyCode = e.keyCode || e.which;
+        if (e.key === 'Enter' || keyCode === 13) {
+            if (isMenuOpen) return;
+            e.preventDefault();
+            e.stopPropagation();
+
+            isOkDown = false;
+            clearTimeout(okHoldTimer);
+
+            // Nếu đã kích hoạt giữ phím để reload thì bỏ qua đếm click
+            if (isOkHeld) return;
+
+            okClickCount++;
+            if (okClickCount === 1) {
+                // Chờ 280ms xem có cú bấm thứ 2 không
+                okClickTimer = setTimeout(() => {
+                    okClickCount = 0;
+                    const video = getActiveVideo();
+                    if (video) {
+                        if (video.paused) {
+                            video.play().catch(() => {});
+                            showToast('▶️ Tiếp tục phát');
+                        } else {
+                            video.pause();
+                            showToast('⏸️ Tạm dừng');
+                        }
+                    }
+                }, 280);
+            } else if (okClickCount === 2) {
+                clearTimeout(okClickTimer);
+                okClickCount = 0;
+                likeCurrentVideo();
+            }
+        }
+    }, true);
+})();
